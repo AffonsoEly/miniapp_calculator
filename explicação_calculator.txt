@@ -1,0 +1,246 @@
+Perfeito — vou explicar linha a linha / bloco a bloco o CalculatorScreen que te passei, em detalhe, para você entender tudo: estado, lógica, UI, regras, tratamento de erros e por que cada escolha foi feita. Vou usar trechos de código quando for útil e explicar a intenção por trás de cada parte.
+
+Visão geral rápida
+
+O CalculatorScreen é um StatefulWidget que implementa uma calculadora simples e responsiva. Ele mantém o estado da entrada (o que o usuário está digitando), um acumulador (_acc) para a operação pendente, o operador atual (_op) e um flag (_resetOnNextDigit) para controlar quando a próxima tecla deve reiniciar a entrada. A UI é dividida em dois blocos: o display (parte de cima) e o teclado (GridView responsivo).
+
+1 — Declaração do widget e estado
+class CalculatorScreen extends StatefulWidget { ... }
+class _CalculatorScreenState extends State<CalculatorScreen> {
+  String _input = '0';
+  double? _acc;
+  String? _op;
+  bool _resetOnNextDigit = false;
+  ...
+}
+
+
+StatefulWidget: necessário porque a calculadora muda com as interações.
+
+_input: texto mostrado no display (inicia em '0').
+
+_acc: acumulador — guarda o operando anterior (nullable porque antes da primeira operação não existe).
+
+_op: operador pendente ('+','-','*','/') — nullable.
+
+_resetOnNextDigit: quando true, o próximo dígito digitado deve substituir _input, em vez de concatenar. Usado após o usuário apertar um operador ou =.
+
+2 — Helpers de formato e parse
+String _format(double value) { ... }
+double _parse(String s) { ... }
+
+
+_format: transforma double em String mais legível; remove o sufixo .0 (ex.: 5.0 → 5) para não mostrar decimais desnecessários.
+
+_parse: transforma a string _input em double. Substitui vírgula por ponto para aceitar , como separador decimal e usa double.tryParse com fallback 0.0.
+
+Esses helpers evitam duplicar lógica e tratam internacionalização mínima (vírgula/ponto).
+
+3 — Funções de atualização de entrada
+void _setInput(String text) { setState(() => _input = text); }
+void _appendDigit(String d) { ... }
+void _clearAll() { ... }
+void _backspace() { ... }
+
+
+_setInput: simples wrapper para atualizar _input dentro de setState (faz rebuild).
+
+_appendDigit:
+
+Se _resetOnNextDigit for true (ex.: após operador), substitui _input (ou inicia com 0. se o usuário apertar .).
+
+Evita entrada de dois pontos (.) seguidos.
+
+Se _input for '0', substitui por novo dígito (para não ficar 05).
+
+_clearAll reseta todo o estado (display, acumulador e operador).
+
+_backspace remove o último caractere do _input. Se só tiver 1 caractere, volta para '0'. Se _resetOnNextDigit estiver ativo, limpa para '0'.
+
+Essas funções garantem que o input se comporte como uma calculadora comum.
+
+4 — A operação matemática (núcleo)
+double _apply(double a, String op, double b) {
+  switch (op) {
+    case '+': return a + b;
+    case '-': return a - b;
+    case '*': return a * b;
+    case '/':
+      if (b == 0) throw const FormatException('Divisão por zero');
+      return a / b;
+  }
+  throw const FormatException('Operador inválido');
+}
+
+
+_apply recebe dois operandos (a, b) e o operador (op) e retorna o resultado.
+
+Trata divisão por zero explicitamente lançando FormatException. O código chamador captura e mostra Erro.
+
+Centraliza a lógica aritmética — fácil de testar isoladamente.
+
+5 — Pressionar operador (fluxo de cálculo)
+void _pressOperator(String newOp) {
+  final current = _parse(_input);
+
+  if (_acc == null) {
+    _acc = current;
+    _op = newOp;
+    _resetOnNextDigit = true;
+  } else {
+    final result = _apply(_acc!, _op!, current);
+    _acc = result;
+    _op = newOp;
+    _input = _format(result);
+    _resetOnNextDigit = true;
+  }
+}
+
+
+Comportamento:
+
+Se não há acumulador (_acc == null), significa que o usuário está iniciando uma operação: guarda o número atual em _acc e registra o operador.
+
+Se já existe _acc e _op: resolve a operação pendente (acc op input), mostra o resultado no display e atualiza _acc com o resultado; então atualiza _op para o novo operador (isso permite fazer operações encadeadas 2 + 3 * 4 — atenção: no código o cálculo é executado imediatamente, sem respeitar precedência matemática real; ele aplica as operações na ordem de entrada, como uma calculadora simples que resolve sequencialmente).
+
+Define _resetOnNextDigit = true para que o próximo dígito comece uma nova entrada (substitui o display).
+
+Exemplo: 2 + 3 * → quando * é pressionado: primeiro resolve 2 + 3 = 5, mostra 5 e passa a operar 5 * ...
+
+6 — Pressionar igual
+void _pressEqual() {
+  final current = _parse(_input);
+
+  if (_acc != null && _op != null) {
+    final result = _apply(_acc!, _op!, current);
+    _input = _format(result);
+    _acc = result;
+    _op = null;
+    _resetOnNextDigit = true;
+  }
+}
+
+
+Se há operação pendente (_acc e _op não nulos), aplica _apply e mostra resultado no display.
+
+Mantém _acc como resultado (útil para continuar cálculos), zera _op (pois operação foi finalizada), e seta _resetOnNextDigit para que próxima digitação recomece a entrada.
+
+7 — Construção dos botões (UI helper)
+Widget _buildButton(String label, {VoidCallback? onTap, bool isOp = false, bool isDanger = false}) {
+  return Padding(
+    padding: const EdgeInsets.all(8.0),
+    child: ElevatedButton(...);
+  );
+}
+
+
+_buildButton centraliza a criação do botão:
+
+label: texto do botão.
+
+onTap: callback quando o botão é pressionado.
+
+isOp: se true, aplica estilo para operador (cor diferente).
+
+isDanger: para botões como C (limpar) que precisam chamar atenção (cor vermelha).
+
+Usa ElevatedButton.styleFrom para estilo (bordas arredondadas, cores condizentes).
+
+O Padding garante espaçamento entre botões.
+
+8 — Teclado (lista de widgets)
+
+A lista keys é construída chamando _buildButton para cada tecla. Exemplo de trecho:
+
+_buildButton('C', onTap: _clearAll, isDanger: true),
+_buildButton('⌫', onTap: _backspace),
+_buildButton('.', onTap: () => _appendDigit('.')),
+_buildButton('/', onTap: () => _pressOperator('/'), isOp: true),
+...
+
+
+Os botões numéricos chamam _appendDigit('n').
+
+Operadores chamam _pressOperator(op).
+
+= chama _pressEqual().
+
+9 — Layout final (build)
+return Scaffold(
+  appBar: AppBar(title: const Text('Calculadora')),
+  body: Column(
+    children: [
+      Expanded(flex:1, child: Container(... display ...)),
+      Expanded(flex:3, child: GridView.count(crossAxisCount:4, childAspectRatio:1.2, children: keys)),
+    ],
+  ),
+);
+
+
+Scaffold padrão com AppBar.
+
+Column divide a tela verticalmente:
+
+Expanded(flex:1): display ocupa 1 parte da altura.
+
+Expanded(flex:3): teclado ocupa 3 partes — isso cria um layout que mantém proporções independentemente do tamanho da tela.
+
+GridView.count(crossAxisCount: 4): organiza botões em 4 colunas, responsivo. childAspectRatio ajusta a relação largura/altura dos botões (1.2 no exemplo para que fiquem um pouco mais largos que altos).
+
+maxLines, overflow no Text do display controlam texto grande.
+
+10 — Tratamento de erros e mensagens
+
+Divisão por zero: _apply lança FormatException e chamadores (_pressOperator, _pressEqual) capturam e definem _input = 'Erro', limpando _acc e _op.
+
+Assim a interface mostra Erro e bloqueia operações até o usuário pressionar C.
+
+double.tryParse com fallback evita crash ao parsear _input.
+
+11 — Particularidades do design e escolhas
+
+Estado simples com 3 variáveis: fácil de entender e debugar.
+
+Operações sequenciais (left-to-right) — não há parser que respeite precedência matemática (por exemplo 2 + 3 * 4 aqui dá 20 se feito com precedência, mas no código atual dá 20? vamos ver o comportamento: com este design 2 + 3 → 5, depois * 4 → 20. Na prática esse comportamento é equivalente a avaliar left-to-right, que é diferente da precedência convencional; dependendo do desejado, você pode implementar parser para precedência).
+
+childAspectRatio e Expanded garantem que o teclado não gere overflow nem precise de scroll — responsivo.
+
+00 botão incluído para facilitar entradas rápidas (ex.: 100), e ⌫ para apagar.
+
+12 — Testes de uso (exemplos)
+
+Digitar 2, +, 3, = → display: 5
+
+2, +, 3, *, 4, = → sequência:
+
+Ao pressionar *, o código primeiro faz 2 + 3 = 5, então prepara * → 5 * 4 = 20 com =.
+
+5, /, 0, = → display: Erro (divisão por zero tratada)
+
+1, ., 5, +, 2, = → 3.5
+
+13 — Possíveis melhorias (sugestões)
+
+Parser de expressões (ex.: usar math_expressions package) para respeitar precedência e parênteses.
+
+Feedback visual para operador ativo (destacar o operador selecionado).
+
+Long press no ⌫ para limpar rapidamente.
+
+Suporte a historico: salvar operações anteriores para mostrar.
+
+Internacionalização: adaptar separador decimal conforme localidade.
+
+Melhor tratamento de overflow no display (ex.: auto-reduzir fontSize ou permitir scroll horizontal).
+
+Resumo final (em 3 frases)
+
+O código mantém um estado simples e legível para controlar entrada, acumulador e operador; usa GridView + Expanded para tornar o teclado responsivo; e centraliza a lógica aritmética em _apply. O design prioriza clareza e robustez (tratamento de divisão por zero e parsing seguro), e é fácil de estender para recursos mais avançados (parser, histórico, formatação aprimorada).
+
+Se quiser, eu posso:
+
+adaptar o código para respeitar precedência usando math_expressions, ou
+
+gerar testes unitários para _apply e para fluxos (ex.: 2 + 3 * 4), ou
+
+modificar a UI para destacar o operador ativo.
